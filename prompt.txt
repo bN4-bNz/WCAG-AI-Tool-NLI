@@ -1,0 +1,26 @@
+I need a Tauri app project set up to build to both a .dmg (mac) and .exe (windows) distribution.
+
+The app is called "ADA Remediation AI Tool" and bundles multiple different libraries and tools together to help bring web content up to WCAG 2.1 compliance by addressing these key areas:
+- Image alt text
+- Text color contrast between foreground and background
+- Converting PDF to HTML and accessible content
+
+It is intended to be able to automatically remediate content on Moodle courses, and Wordpress Websites, while also providing easy copy/paste manual remediation for flexible targets as well.
+
+The technology compiled in the distribution is a Tauri-built app with shadcn UI with llama-server and PyMuPDF sidecar libraries (either mac or windows versions depending on dist) that can pull axe-core, Playwright and Chromium after intallation as well as pull AI models like Qwen3:B 
+
+The final app may be able to be signed with either a Apple Developer ID or an Internal NCSU Microsoft Certificate
+
+The flow of the app will walk the user through the automated remediation process.
+
+1. The user can add "inputs" to the tool. These are either paths to local files on their machine, or web URLs to a hosted Moodle Course or Wordpress website.
+
+2. The user can adjust settings for each input, including a "system prompt" to adjust AI alt-text generation, and what file types of exports the user wants to generate
+
+3. Once all the inputs for a session have been established, the content crawl begins. On local files, the crawl recursively walks the directory looking for Images and PDF's. For a Moodle course it opens playwright with a flow for a user to login, once authenticated it walks the course index (id="courseindex") looking for accessiblility issues in the content. For a wordpress website, it accesses /sitemap.xml from that route and crawls that sitemap looking for accessibility issues.
+
+4. After all the crawls and scans have completed, and alt text and 4.5:1 color contrast pairings have been generated, a review part of the user flow can be accessed here to manually review or edit the alt text or color pairings to adjust or to retry selected items. This data here will be .json with a /assets folder in some sort of temporary session folder not yet accessible to the user.
+
+5. Once all the generated content is approved, the user can choose to export it to import somehwere manually as either .docx, .html(single file), or html site package folder.
+
+6. Using the same playwright setup, the user can automatically remediate the content in a moodle course by appending the remediated html content to the course with edit mode enabled.

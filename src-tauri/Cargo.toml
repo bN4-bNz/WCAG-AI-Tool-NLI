@@ -1,0 +1,17 @@
+[package]
+name = "ada-remediation-ai-tool"
+version = "0.1.0"
+description = "ADA Remediation AI Tool desktop application"
+authors = ["NCSU"]
+edition = "2021"
+
+[lib]
+name = "ada_remediation_ai_tool_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

@@ -17,10 +17,12 @@ The flow of the app will walk the user through the automated remediation process
 
 2. The user can adjust settings for each input, including a "system prompt" to adjust AI alt-text generation, and what file types of exports the user wants to generate
 
-3. Once all the inputs for a session have been established, the content crawl begins. On local files, the crawl recursively walks the directory looking for Images and PDF's. For a Moodle course it opens playwright with a flow for a user to login, once authenticated it walks the course index (id="courseindex") looking for accessiblility issues in the content. For a wordpress website, it accesses /sitemap.xml from that route and crawls that sitemap looking for accessibility issues.
+3. Once all the inputs for a session have been established, the content crawl begins. On local files, the crawl recursively walks the directory looking for Images and PDF's. For a Moodle course it opens playwright with a flow for a user to login, once authenticated it walks the sitemap in the course index (id="courseindex") looking for accessiblility issues in the content. For a wordpress website, it accesses /sitemap.xml from that route and crawls that sitemap looking for accessibility issues.
 
 4. After all the crawls and scans have completed, and alt text and 4.5:1 color contrast pairings have been generated, a review part of the user flow can be accessed here to manually review or edit the alt text or color pairings to adjust or to retry selected items. This data here will be .json with a /assets folder in some sort of temporary session folder not yet accessible to the user.
 
-5. Once all the generated content is approved, the user can choose to export it to import somehwere manually as either .docx, .html(single file), or html site package folder.
+5. Once all the generated content is approved, the user can choose to export it to import somehwere manually as either .docx (where all the remediated content is added as rich text and a user can manually copy and paste the content into any target platform), .html(single file), or html site package folder.
 
-6. Using the same playwright setup, the user can automatically remediate the content in a moodle course by appending the remediated html content to the course with edit mode enabled.
+6. Using the same playwright setup, the user can automatically remediate the content in a moodle course by appending the remediated html content to the course with edit mode enabled. (this includes appending alt-text to images if needed, adjusting text-color/background contrast if needed, and adding html content converted from pdf's to the course.)
+
+7. To enable automatic remediation of a Wordpress website, a similar flow to the automatic moodle remediation can be done, where the user authenticates the wordpress session and from a page on the front end, the playwright session can call edit post and append remediated html content to the post content.

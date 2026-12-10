@@ -1,0 +1,2 @@
+pypdf>=5,<7
+PyInstaller>=6.0,<7

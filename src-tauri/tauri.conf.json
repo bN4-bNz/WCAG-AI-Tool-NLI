@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "edu.ncsu.ada-remediation-ai-tool",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run dev:full",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
@@ -20,11 +20,12 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1421 http://localhost:1421"
     }
   },
   "bundle": {
     "active": true,
+    "resources": ["runtime/**/*"],
     "targets": ["dmg", "nsis"],
     "icon": [
       "icons/32x32.png",

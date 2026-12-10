@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -7,16 +7,14 @@ import {
   ArrowUpRight,
   BookOpen,
   Check,
-  ChevronDown,
   CircleHelp,
-  FileImage,
   FileText,
   FolderOpen,
   Globe2,
   Layers3,
   Link2,
+  LoaderCircle,
   LockKeyhole,
-  Menu,
   MousePointer2,
   Plus,
   ScanSearch,
@@ -29,17 +27,15 @@ import {
 } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Card, CardContent } from "./components/ui/card";
+import { getIntegrationHealth, openLoginBrowser, scanSources, startModelSetup } from "./lib/integrations";
+import { downloadApprovedExport } from "./lib/exports";
+import type {
+  ExportFormat,
+  IntegrationHealth,
+  ScanItem,
+  SourceInput,
+} from "./types/integrations";
 
-type SourceKind = "local" | "moodle" | "wordpress";
-type ExportFormat = "docx" | "html" | "site";
-type SourceInput = {
-  id: string;
-  kind: SourceKind;
-  label: string;
-  location: string;
-  prompt: string;
-  exports: ExportFormat[];
-};
 type Stage = "inputs" | "settings" | "scan" | "review" | "export" | "publish";
 
 const stages: { id: Stage; label: string; icon: typeof Layers3 }[] = [
@@ -54,6 +50,10 @@ const stages: { id: Stage; label: string; icon: typeof Layers3 }[] = [
 const defaultPrompt =
   "Describe the meaningful visual information in this image. Be concise and use context from the surrounding content. Do not start with 'Image of'.";
 
+function isReadyForApproval(item: ScanItem) {
+  return item.suggestion.trim().length > 0;
+}
+
 function App() {
   const [activeStage, setActiveStage] = useState<Stage>("inputs");
   const [sources, setSources] = useState<SourceInput[]>([]);
@@ -61,11 +61,47 @@ function App() {
   const [sourceKind, setSourceKind] = useState<"moodle" | "wordpress">("moodle");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [health, setHealth] = useState<IntegrationHealth | null>(null);
+  const [scanItems, setScanItems] = useState<ScanItem[]>([]);
+  const [scanWarnings, setScanWarnings] = useState<string[]>([]);
+  const [scanning, setScanning] = useState(false);
+
+  const refreshHealth = async () => {
+    try {
+      setHealth(await getIntegrationHealth());
+      setError("");
+    } catch (cause) {
+      setHealth(null);
+      setError(cause instanceof Error ? cause.message : "Could not reach the integration service.");
+    }
+  };
+
+  useEffect(() => {
+    void refreshHealth();
+  }, []);
+
+  useEffect(() => {
+    const setupInProgress = ["downloading", "starting"].includes(health?.model.status ?? "");
+    if (health && !setupInProgress) return;
+    const timer = window.setInterval(() => void refreshHealth(), 6000);
+    return () => window.clearInterval(timer);
+  }, [health?.ok, health?.model.status]);
+
+  const setupModel = async () => {
+    setError("");
+    try {
+      const model = await startModelSetup();
+      setHealth((current) => current ? { ...current, model } : current);
+      setNotice(`Setting up ${model.modelName}. This download can take some time.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The AI model setup could not start.");
+    }
+  };
 
   const addLocalSources = async () => {
     setError("");
     if (!isTauri()) {
-      setError("Choose local folders from the installed desktop app.");
+      setError("Use the folder picker to choose local files.");
       return;
     }
 
@@ -94,6 +130,30 @@ function App() {
         cause instanceof Error ? cause.message : "The folder picker could not be opened.",
       );
     }
+  };
+
+  const addLocalFiles = (files: File[]) => {
+    setError("");
+    const supported = files.filter((file) =>
+      /\.(png|jpe?g|gif|webp|svg|avif|pdf)$/i.test(file.name),
+    );
+    if (supported.length === 0) {
+      setError("The selected folder has no supported images or PDFs.");
+      return;
+    }
+    const folderName = supported[0].webkitRelativePath.split("/")[0] || "Selected files";
+    setSources((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        kind: "local",
+        label: folderName,
+        location: `${supported.length} files selected in development mode`,
+        prompt: defaultPrompt,
+        exports: ["docx", "html"],
+        files: supported,
+      },
+    ]);
   };
 
   const addWebsite = () => {
@@ -153,10 +213,72 @@ function App() {
     setActiveStage(stage);
   };
 
-  const requestScan = () => {
-    setNotice(
-      "Scanning is not connected yet. The local crawler, Playwright, axe-core, and AI sidecars need to be added before this can produce results.",
+  const requestScan = async () => {
+    setError("");
+    setNotice("");
+    setScanning(true);
+    try {
+      const result = await scanSources(sources);
+      setScanItems(result.items);
+      setScanWarnings(result.warnings);
+      setActiveStage("review");
+      setNotice(`Scan finished: ${result.items.length} review item${result.items.length === 1 ? "" : "s"} found.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The scan failed.");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const startLogin = async (source: SourceInput) => {
+    setError("");
+    setNotice("");
+    try {
+      const result = await openLoginBrowser(source.location);
+      setNotice(`${result.message} (${source.label})`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The login browser could not be opened.");
+    }
+  };
+
+  const updateScanItem = (id: string, updates: Partial<ScanItem>) => {
+    setScanItems((current) =>
+      current.map((item) => {
+        if (item.id !== id) return item;
+        const updated = { ...item, ...updates };
+        if ("suggestion" in updates && !isReadyForApproval(updated) && updated.status === "approved") {
+          updated.status = "needs-review";
+        }
+        return updated;
+      }),
     );
+  };
+
+  const approveRemaining = () => {
+    setScanItems((current) =>
+      current.map((item) =>
+        item.status === "needs-review" && isReadyForApproval(item)
+          ? { ...item, status: "approved" }
+          : item,
+      ),
+    );
+  };
+
+  const goToExport = () => {
+    if (!scanItems.some((item) => item.status === "approved" && isReadyForApproval(item))) {
+      setError("Add a suggestion and approve at least one result before exporting.");
+      return;
+    }
+    moveTo("export");
+  };
+
+  const downloadExport = async (format: ExportFormat) => {
+    setError("");
+    try {
+      await downloadApprovedExport(format, scanItems, sources);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The export could not be created.");
+    }
   };
 
   const stageIndex = stages.findIndex((stage) => stage.id === activeStage);
@@ -171,14 +293,7 @@ function App() {
             <strong>ADA Remediation</strong>
             <span>AI TOOL</span>
           </span>
-          <ChevronDown size={15} className="brand-chevron" />
         </a>
-        <div className="workspace-label">WORKSPACE</div>
-        <button className="workspace-switch" onClick={() => moveTo("inputs")}>
-          <span className="workspace-icon"><Layers3 size={16} /></span>
-          <span>New session</span>
-          <ChevronDown size={14} />
-        </button>
         <div className="nav-heading">REMEDIATION FLOW</div>
         <nav className="step-nav" aria-label="Remediation workflow">
           {stages.map((stage, index) => {
@@ -207,11 +322,6 @@ function App() {
             <p>Add a folder or a site to set up your first remediation session.</p>
             <button onClick={() => moveTo("inputs")}>View setup <ArrowUpRight size={13} /></button>
           </div>
-          <div className="profile-row">
-            <div className="avatar">NC</div>
-            <div className="profile-copy"><strong>Local workspace</strong><span>Private session</span></div>
-            <Menu size={17} />
-          </div>
         </div>
       </aside>
 
@@ -221,7 +331,6 @@ function App() {
           <div className="topbar-right">
             <div className="local-badge"><span /> Local session</div>
             <button className="icon-button" aria-label="Help"><CircleHelp size={18} /></button>
-            <div className="avatar avatar-small">NC</div>
           </div>
         </header>
 
@@ -252,6 +361,7 @@ function App() {
               onUrlChange={setUrl}
               onKindChange={setSourceKind}
               onAddLocal={addLocalSources}
+              onAddLocalFiles={addLocalFiles}
               onAddWebsite={addWebsite}
               onRemove={(id) => setSources((current) => current.filter((source) => source.id !== id))}
             />
@@ -261,11 +371,30 @@ function App() {
               sources={sources}
               onPromptChange={(id, prompt) => updateSource(id, { prompt })}
               onToggleExport={toggleExport}
+              health={health}
+              onInstallModel={() => void setupModel()}
             />
           )}
-          {activeStage === "scan" && <ScanStage onScan={requestScan} />}
-          {activeStage === "review" && <EmptyStage stage="review" />}
-          {activeStage === "export" && <EmptyStage stage="export" />}
+          {activeStage === "scan" && (
+            <ScanStage
+              health={health}
+              sources={sources}
+              scanning={scanning}
+              onScan={requestScan}
+              onLogin={startLogin}
+              onRefresh={refreshHealth}
+            />
+          )}
+          {activeStage === "review" && (
+            <ReviewStage
+              items={scanItems}
+              warnings={scanWarnings}
+              onUpdate={updateScanItem}
+            />
+          )}
+          {activeStage === "export" && (
+            <ExportStage items={scanItems} sources={sources} onDownload={downloadExport} />
+          )}
           {activeStage === "publish" && <PublishStage />}
 
           <footer className="footer-actions">
@@ -285,10 +414,18 @@ function App() {
                 </Button>
               )}
               {activeStage === "scan" && (
-                <Button variant="outline" onClick={requestScan}>Check integrations <ArrowRight size={16} /></Button>
+                <Button variant="outline" onClick={() => void refreshHealth()}>Refresh status</Button>
               )}
               {activeStage === "review" && (
-                <Button disabled onClick={() => moveTo("export")}>Approve results <ArrowRight size={16} /></Button>
+                <>
+                  <Button variant="outline" onClick={approveRemaining}>Approve remaining</Button>
+                  <Button
+                    disabled={!scanItems.some((item) => item.status === "approved" && isReadyForApproval(item))}
+                    onClick={goToExport}
+                  >
+                    Continue to export <ArrowRight size={16} />
+                  </Button>
+                </>
               )}
               {activeStage === "export" && (
                 <Button disabled onClick={() => moveTo("publish")}>Continue <ArrowRight size={16} /></Button>
@@ -331,6 +468,7 @@ function InputsStage({
   onUrlChange,
   onKindChange,
   onAddLocal,
+  onAddLocalFiles,
   onAddWebsite,
   onRemove,
 }: {
@@ -340,12 +478,34 @@ function InputsStage({
   onUrlChange: (value: string) => void;
   onKindChange: (value: "moodle" | "wordpress") => void;
   onAddLocal: () => void;
+  onAddLocalFiles: (files: File[]) => void;
   onAddWebsite: () => void;
   onRemove: (id: string) => void;
 }) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const chooseLocalFolder = () => {
+    if (isTauri()) {
+        onAddLocal();
+        return;
+    }
+    fileInput.current?.click();
+  };
+
   return (
-    <div className="stage-layout">
-      <section className="source-column">
+    <section className="source-column">
+        <input
+          ref={fileInput}
+          className="visually-hidden"
+          type="file"
+          accept=".png,.jpg,.jpeg,.gif,.webp,.svg,.avif,.pdf"
+          multiple
+          {...{ webkitdirectory: "" }}
+          aria-label="Choose a local folder"
+          onChange={(event) => {
+            if (event.currentTarget.files) onAddLocalFiles(Array.from(event.currentTarget.files));
+            event.currentTarget.value = "";
+          }}
+        />
         <div className="section-title-row">
           <div><h2>Add your sources</h2><p>Choose the content you want to check.</p></div>
           <span className="source-count">{sources.length} added</span>
@@ -357,7 +517,7 @@ function InputsStage({
               <div className="source-option-copy">
                 <h3>Local files</h3>
                 <p>Select a folder with images or PDFs to prepare for review.</p>
-                <Button variant="outline" size="sm" onClick={onAddLocal}><Plus size={15} /> Choose folder</Button>
+                <Button variant="outline" size="sm" onClick={chooseLocalFolder}><Plus size={15} /> Choose folder</Button>
               </div>
             </CardContent>
           </Card>
@@ -417,22 +577,7 @@ function InputsStage({
             ))}
           </div>
         )}
-      </section>
-      <aside className="side-column">
-        <Card className="side-card">
-          <CardContent>
-            <div className="side-card-heading"><span className="side-card-icon"><ShieldCheck size={17} /></span><span>What we check</span></div>
-            <ul className="check-list">
-              <li><span><FileImage size={15} /></span> Image alternative text</li>
-              <li><span className="contrast-icon">Aa</span> Text and background contrast</li>
-              <li><span><FileText size={15} /></span> PDF content and structure</li>
-            </ul>
-            <div className="wcag-note"><span className="wcag-mark">2.1</span><span><strong>WCAG 2.1 focused</strong><small>Suggestions remain yours to review.</small></span></div>
-          </CardContent>
-        </Card>
-        <div className="privacy-note"><LockKeyhole size={15} /><span><strong>Private by design</strong><br />No content is uploaded until you connect an AI or site integration.</span></div>
-      </aside>
-    </div>
+    </section>
   );
 }
 
@@ -440,17 +585,53 @@ function SettingsStage({
   sources,
   onPromptChange,
   onToggleExport,
+  health,
+  onInstallModel,
 }: {
   sources: SourceInput[];
   onPromptChange: (id: string, prompt: string) => void;
   onToggleExport: (id: string, format: ExportFormat) => void;
+  health: IntegrationHealth | null;
+  onInstallModel: () => void;
 }) {
   if (!sources.length) {
     return <EmptyNotice title="Add a source first" detail="Go back to Inputs to choose a folder or website for this session." />;
   }
+  const model = health?.model;
+  const aiAvailable = health?.aiConfigured ?? false;
+  const installInProgress = model?.status === "downloading" || model?.status === "starting";
+  const modelProgress = model?.totalBytes
+    ? Math.min(100, (model.downloadedBytes / model.totalBytes) * 100)
+    : 0;
   return (
     <div className="settings-list">
-      <div className="integration-callout"><Sparkles size={17} /><span><strong>AI generation is not connected yet.</strong> These settings will be used when the local model integration is added.</span></div>
+      <Card className="settings-card">
+        <CardContent>
+          <div className="settings-source-heading">
+            <span className="source-row-icon local"><Sparkles size={17} /></span>
+            <div>
+              <strong>{aiAvailable ? "Vision model endpoint ready" : "Set up AI image descriptions"}</strong>
+              <span>{aiAvailable ? model?.modelName || "Configured local endpoint" : `Recommended: ${model?.recommendedModel ?? "Qwen3-VL"} · ${model?.recommendedBytes ? (model.recommendedBytes / 1e9).toFixed(1) : "about 2–21"} GB download`}</span>
+            </div>
+          </div>
+          <p className="integration-callout">
+            Download is started only when you choose the button. The model runs locally; model files are stored in the app’s user-data folder, outside this project. Device memory is checked locally to select a 2B, 4B, 8B, or 32B model and is not saved or sent anywhere.
+          </p>
+          {installInProgress && (
+            <div className="model-download-progress">
+              <progress max={100} value={modelProgress} aria-label="AI model download progress" />
+              <span>{model?.status === "starting" ? "Starting the local model…" : `Downloading ${Math.round(modelProgress)}%`}</span>
+            </div>
+          )}
+          {model?.reason && <p className="service-warning">{model.reason}</p>}
+          {!aiAvailable && (
+            <Button disabled={!health?.ok || installInProgress} onClick={onInstallModel}>
+              {installInProgress ? "Setting up local AI…" : model?.status === "error" ? "Retry AI setup" : "Download and set up AI"}
+            </Button>
+          )}
+          <p className="integration-callout">Qwen3-VL models are published under Apache 2.0. Image suggestions are still drafts and require human review.</p>
+        </CardContent>
+      </Card>
       {sources.map((source) => (
         <Card className="settings-card" key={source.id}>
           <CardContent>
@@ -480,27 +661,132 @@ function FormatToggle({ checked, onClick, children }: { checked: boolean; onClic
   return <button className={`format-toggle ${checked ? "selected" : ""}`} onClick={onClick} aria-pressed={checked}>{checked && <Check size={12} />}{children}</button>;
 }
 
-function ScanStage({ onScan }: { onScan: () => void }) {
+function ScanStage({
+  health,
+  sources,
+  scanning,
+  onScan,
+  onLogin,
+  onRefresh,
+}: {
+  health: IntegrationHealth | null;
+  sources: SourceInput[];
+  scanning: boolean;
+  onScan: () => void;
+  onLogin: (source: SourceInput) => void;
+  onRefresh: () => void;
+}) {
   const integrations = [
-    { name: "Local file crawler", detail: "Recursive image and PDF discovery", icon: FolderOpen },
-    { name: "Browser automation", detail: "Playwright and Chromium", icon: Globe2 },
-    { name: "Accessibility scanner", detail: "axe-core and contrast analysis", icon: ScanSearch },
-    { name: "AI & PDF tools", detail: "llama-server and PyMuPDF", icon: Sparkles },
+    { name: "Local file crawler", detail: "Images and PDFs in selected folders", icon: FolderOpen, ready: health?.integrations.localFiles ?? false },
+    { name: "Playwright + Chromium", detail: "Course and sitemap browser crawl", icon: Globe2, ready: Boolean(health?.integrations.playwright && health.integrations.chromiumInstalled) },
+    { name: "axe-core", detail: "WCAG 2.1 page checks", icon: ScanSearch, ready: health?.integrations.axeCore ?? false },
+    { name: "PDF text extraction", detail: "pypdf to reviewable HTML", icon: FileText, ready: health?.integrations.pdfExtractor ?? false },
+    { name: "Qwen3-VL local model", detail: "Vision-based image alt-text suggestions", icon: Sparkles, ready: health?.integrations.llamaServer ?? false },
   ];
+  const canScan = Boolean(health?.ok && sources.length > 0 && !scanning);
   return (
     <div className="scan-layout">
       <Card className="scan-card">
         <CardContent>
-          <div className="scan-card-top"><div className="scan-orb"><ScanSearch size={22} /></div><div><h2>Ready when integrations are connected</h2><p>Connect the scanning and generation tools to process your sources. Nothing will be changed without your review.</p></div></div>
+          <div className="scan-card-top"><div className="scan-orb"><ScanSearch size={22} /></div><div><h2>Run a local test scan</h2><p>Development tools run only on this computer. The test pages and the real Moodle or WordPress content you select are read-only during scanning.</p></div></div>
           <div className="integration-list">
-            {integrations.map(({ name, detail, icon: Icon }) => (
-              <div className="integration-row" key={name}><span className="integration-icon"><Icon size={16} /></span><span><strong>{name}</strong><small>{detail}</small></span><span className="integration-pending">Not connected</span></div>
+            {integrations.map(({ name, detail, icon: Icon, ready }) => (
+              <div className="integration-row" key={name}><span className="integration-icon"><Icon size={16} /></span><span><strong>{name}</strong><small>{detail}</small></span><span className={`integration-state ${ready ? "ready" : ""}`}>{ready ? "Ready" : name === "Qwen3-VL local model" ? "Set up in Settings" : health ? "Unavailable" : "Checking"}</span></div>
             ))}
           </div>
-          <Button variant="outline" onClick={onScan}><ScanSearch size={16} /> Check integrations</Button>
+          {!health && <p className="service-warning">The local integration service is offline. The installed app starts it automatically; during development, run <code>npm run dev:full</code>.</p>}
+          {sources.length === 0 && <p className="service-warning">Add a local folder or test website in Inputs before scanning.</p>}
+          <div className="scan-actions">
+            <Button disabled={!canScan} onClick={onScan}>
+              {scanning ? <><LoaderCircle className="spin" size={18} /> Scanning…</> : <><ScanSearch size={18} /> Run scan</>}
+            </Button>
+            <Button variant="outline" onClick={onRefresh}>Refresh integrations</Button>
+          </div>
         </CardContent>
       </Card>
-      <div className="scan-callout"><LockKeyhole size={16} /><span><strong>Nothing runs in the background</strong><br />Crawling and model processing will start only when the integrations are installed and you choose to begin.</span></div>
+      {sources.some((source) => source.kind !== "local") && (
+        <Card className="login-card"><CardContent>
+          <h2>Sign in before scanning private sites</h2>
+          <p>Opens a separate Chromium window. Sign in to your test Moodle or WordPress site there, then return and run the scan.</p>
+          {sources.filter((source) => source.kind !== "local").map((source) => (
+            <Button key={source.id} variant="outline" disabled={!health?.integrations.chromiumInstalled} onClick={() => onLogin(source)}>
+              <Globe2 size={18} /> Open {source.label} sign-in
+            </Button>
+          ))}
+        </CardContent></Card>
+      )}
+    </div>
+  );
+}
+
+function ReviewStage({
+  items,
+  warnings,
+  onUpdate,
+}: {
+  items: ScanItem[];
+  warnings: string[];
+  onUpdate: (id: string, updates: Partial<ScanItem>) => void;
+}) {
+  if (items.length === 0) {
+    return (
+      <div className="review-empty">
+        <div className="empty-workflow-icon"><ShieldCheck size={23} /></div>
+        <h2>No targeted issues were found</h2>
+        <p>Review the scan warnings below. The test fixtures should report missing image alternative text and low contrast.</p>
+        {warnings.map((warning) => <p className="warning-line" key={warning}>{warning}</p>)}
+      </div>
+    );
+  }
+  return (
+    <div className="review-list">
+      {warnings.length > 0 && (
+        <div className="alert alert-info" role="status">
+          {warnings.map((warning) => <p key={warning}>{warning}</p>)}
+        </div>
+      )}
+      {items.map((item) => (
+        <Card className="review-card" key={item.id}>
+          <CardContent>
+            <div className="review-heading">
+              <span className={`review-kind ${item.type}`}>{item.type === "alt" ? "ALT TEXT" : item.type === "contrast" ? "COLOR CONTRAST" : "PDF TO HTML"}</span>
+              <span className={`review-status ${item.status}`}>{item.status.replace("-", " ")}</span>
+            </div>
+            <h2>{item.sourceLabel}</h2>
+            <p className="review-location">{item.location}{item.selector ? ` · ${item.selector}` : ""}</p>
+            <div className="review-details">
+              <label>
+                <span>Current</span>
+                <textarea value={item.current} readOnly rows={item.type === "pdf" ? 4 : 2} />
+              </label>
+              <label>
+                <span>{item.type === "pdf" ? "Extracted HTML (review before use)" : "Suggested change"}</span>
+                <textarea
+                  value={item.suggestion}
+                  rows={item.type === "pdf" ? 6 : 2}
+                  placeholder="No model suggestion. Enter a reviewed value."
+                  onChange={(event) => onUpdate(item.id, { suggestion: event.target.value })}
+                />
+              </label>
+            </div>
+            <p className="review-reason">{item.reason}</p>
+            <div className="review-actions">
+              <Button
+                variant={item.status === "approved" ? "default" : "outline"}
+                disabled={item.status !== "approved" && !isReadyForApproval(item)}
+                onClick={() => onUpdate(item.id, { status: item.status === "approved" ? "needs-review" : "approved" })}
+              >
+                {item.status === "approved" ? <Check size={17} /> : null}
+                {item.status === "approved" ? "Approved" : "Approve"}
+              </Button>
+              <Button variant="ghost" onClick={() => onUpdate(item.id, { status: item.status === "skipped" ? "needs-review" : "skipped" })}>
+                {item.status === "skipped" ? "Restore item" : "Skip"}
+              </Button>
+            </div>
+            {!isReadyForApproval(item) && <p className="review-empty-hint">Enter a suggestion before approving this item.</p>}
+          </CardContent>
+        </Card>
+      ))}
     </div>
   );
 }
@@ -512,6 +798,35 @@ function EmptyStage({ stage }: { stage: "review" | "export" }) {
       <h2>{stage === "review" ? "No suggestions to review yet" : "No approved content to export"}</h2>
       <p>{stage === "review" ? "Complete a scan to see suggested alt text, contrast fixes, and accessible PDF content here." : "After reviewing and approving suggestions, choose DOCX, single-file HTML, or an HTML site package."}</p>
       <span className="pending-pill"><span /> Waiting for scan results</span>
+    </div>
+  );
+}
+
+function ExportStage({
+  items,
+  sources,
+  onDownload,
+}: {
+  items: ScanItem[];
+  sources: SourceInput[];
+  onDownload: (format: ExportFormat) => void;
+}) {
+  const approved = items.filter((item) => item.status === "approved" && isReadyForApproval(item));
+  if (approved.length === 0) return <EmptyStage stage="export" />;
+  const formats = new Set(
+    approved.flatMap((item) => sources.find((source) => source.id === item.sourceId)?.exports ?? []),
+  );
+  return (
+    <div className="export-layout">
+      <Card><CardContent>
+        <h2>Export {approved.length} approved item{approved.length === 1 ? "" : "s"}</h2>
+        <p>Exports include approved suggestions only. Review and verify all generated content in its destination.</p>
+        <div className="export-actions">
+          <Button disabled={!formats.has("docx")} onClick={() => onDownload("docx")}><FileText size={18} /> Download DOCX</Button>
+          <Button variant="outline" disabled={!formats.has("html")} onClick={() => onDownload("html")}><ArrowDownToLine size={18} /> Download HTML</Button>
+          <Button variant="outline" disabled={!formats.has("site")} onClick={() => onDownload("site")}><FolderOpen size={18} /> Download site ZIP</Button>
+        </div>
+      </CardContent></Card>
     </div>
   );
 }

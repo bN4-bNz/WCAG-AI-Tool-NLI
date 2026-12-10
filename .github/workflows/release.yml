@@ -25,16 +25,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: v1.1.1
+          path: .runtime-build/llama.cpp
+          submodules: recursive
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Run integration tests
+        run: npm run test:integrations
+
+      - name: Install PDF runtime build dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Build local llama-server
+        run: |
+          cmake -S .runtime-build/llama.cpp -B .runtime-build/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build .runtime-build/llama.cpp/build --config Release --target llama-server --parallel 2
+
+      - name: Package integration service runtime
+        run: npm run package:runtime
 
       - name: Build installer
         run: npx tauri build --bundles ${{ matrix.bundle }}

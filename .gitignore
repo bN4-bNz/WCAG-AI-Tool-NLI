@@ -1,8 +1,16 @@
 # Dependencies and build output
 node_modules/
+.venv/
+venv/
+env/
 dist/
 src-tauri/target/
+src-tauri/gen/
+src-tauri/runtime/
+.runtime-build/
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 
 # Local environment and signing credentials
 .env
@@ -11,9 +19,39 @@ src-tauri/target/
 *.p12
 *.pfx
 *.cer
+*.key
+*.pem
+*.log
+*.log.*
+*.partial
+*.db
+*.sqlite*
+*.jsonl
+*.har
+*.trace
+.npmrc
+.pypirc
+.netrc
+*.local
+*.local.*
+credentials.*
+secrets.*
 
 # Editor and OS files
 .vscode/*
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Local app data, browser state, test output, and downloaded AI models
+.local-data/
+local-data/
+user-data/
+session-data/
+browser-profiles/
+models/
+logs/
+playwright-report/
+test-results/
+playwright/.auth/
+*.gguf
